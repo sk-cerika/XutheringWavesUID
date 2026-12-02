@@ -1,5 +1,6 @@
 import re
 import copy
+import asyncio
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -38,10 +39,7 @@ from ..utils.expression_ctx import (
     phantom_total,
 )
 from ..utils.char_state import record_view, record_advice_sent, queue_pending_advice
-from ..wutheringwaves_config.wutheringwaves_config import (
-    ShowConfig,
-    WutheringWavesConfig,
-)
+from ..wutheringwaves_config.wutheringwaves_config import WutheringWavesConfig
 from ..utils.resource.download_file import (
     get_chain_img,
     get_skill_img,
@@ -108,7 +106,6 @@ from ..utils.image import (
     _force_pile_path,
     add_footer,
     change_color,
-    get_waves_bg,
     get_attribute,
     get_small_logo,
     get_weapon_type,
@@ -120,7 +117,7 @@ from ..utils.image import (
     get_attribute_effect,
     draw_text_with_shadow,
     get_role_pile_with_path,
-    get_custom_gaussian_blur,
+    get_custom_waves_bg,
 )
 from ..utils.imagetool import get_weapon_icon_bg
 
@@ -134,6 +131,25 @@ def _weapon_reson_text(level, locale: str = "") -> str:
     if locale in ("en", "jp", "kr"):
         return f"R{level}"
     return f"{level}阶"
+
+
+_CJK_RE = re.compile(r"[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]")
+
+
+def _wrap_chain_name(name: str) -> str:
+    """不含中日韩文字的长链名在最靠近中间的空格处折成两行"""
+    if len(name) <= 14 or " " not in name or _CJK_RE.search(name):
+        return name
+    mid = len(name) // 2
+    left = name.rfind(" ", 0, mid)
+    right = name.find(" ", mid)
+    if left == -1:
+        split_pos = right
+    elif right == -1:
+        split_pos = left
+    else:
+        split_pos = left if (mid - left) <= (right - mid) else right
+    return name[:split_pos] + "\n" + name[split_pos + 1:]
 
 
 ph_sort_name = [
@@ -625,7 +641,9 @@ async def draw_fixed_img(
             logger.debug(f"[鸣潮·角色面板渲染] 应用面板图绑定失败, 回退默认: {_e}")
     try:
         if preview_layers is None:
-            is_custom, role_pile, role_pile_path = await get_role_pile_with_path(role_detail.role.roleId, True)
+            is_custom, role_pile, role_pile_path = await asyncio.to_thread(
+                get_role_pile_with_path, role_detail.role.roleId, True
+            )
         else:
             is_custom, role_pile_path = True, _force_pile_path.get()
     finally:
@@ -662,15 +680,7 @@ async def draw_fixed_img(
         preview_layers["foreground"] = char_fg
         preview_layers["position"] = (25, 170)
     else:
-        role_pile_image = Image.new("RGBA", (560, 1000))
-        role_pile = resize_and_center_image(role_pile, is_custom=is_custom)
-        role_pile_image.paste(
-            role_pile,
-            ((560 - role_pile.size[0]) // 2, (1000 - role_pile.size[1]) // 2),
-            role_pile,
-        )
-        img.paste(role_pile_image, (25, 170), char_mask)
-        img.paste(char_fg, (25, 170), char_fg)
+        await _paste_role_pile(img, role_pile, is_custom, char_mask, char_fg)
 
     if is_custom and role_pile_path is not None:
         hash_id = compute_hash(role_pile_path.name)
@@ -687,6 +697,19 @@ async def draw_fixed_img(
             shadow_color="gray",
             anchor="rm",
         )
+
+
+@to_thread
+def _paste_role_pile(img, role_pile, is_custom, char_mask, char_fg):
+    role_pile_image = Image.new("RGBA", (560, 1000))
+    role_pile = resize_and_center_image(role_pile, is_custom=is_custom)
+    role_pile_image.paste(
+        role_pile,
+        ((560 - role_pile.size[0]) // 2, (1000 - role_pile.size[1]) // 2),
+        role_pile,
+    )
+    img.paste(role_pile_image, (25, 170), char_mask)
+    img.paste(char_fg, (25, 170), char_fg)
 
 
 async def _rawdata_rover_canon(uid) -> Optional[str]:
@@ -756,7 +779,7 @@ async def draw_char_detail_img(
 
     if not is_limit_query:
         info, ck, _ = await base_info_cache.load_account_context(
-            uid, user_id, ev.bot_id, force_ck=bool(waves_id)
+            uid, user_id, ev.bot_id, force_ck=bool(waves_id), peek=bool(waves_id)
         )
         if isinstance(info, str):
             # ck 也失败 → 返错误; ck 有效但 baseinfo 失败 → 降级出图
@@ -915,7 +938,7 @@ async def draw_char_detail_img(
     score_report = None
     if show_score and not is_limit_query and role_detail.phantomData and role_detail.phantomData.equipPhantomList:
         try:
-            score_report = overall_report(calc, role_detail)
+            score_report = await asyncio.to_thread(overall_report, calc, role_detail)
             if score_report is not None:
                 logger.info(
                     f"[鸣潮·评分] {calc._score_title}: {score_report.score:.1f}/150 "
@@ -978,7 +1001,7 @@ async def draw_char_detail_img(
             dd_len += 60 * 2
 
     # 创建背景
-    img = await get_card_bg(1200, 1250 + echo_list + ph_sum_value + jineng_len + dd_len, "bg3")
+    img = await asyncio.to_thread(get_custom_waves_bg, 1200, 1250 + echo_list + ph_sum_value + jineng_len + dd_len, "bg3")
     # 固定位置
     await draw_fixed_img(
         img,
@@ -1097,18 +1120,7 @@ async def draw_char_detail_img(
             mz_bg_temp = await change_color(mz_bg_temp, shuxing_color)
 
         name = re.sub(r'[",，]+', "", _mz.name) if _mz.name else ""
-        name = t(name, locale, partial=True)
-        if locale == 'en' and len(name) > 14 and ' ' in name:
-            mid = len(name) // 2
-            left = name.rfind(' ', 0, mid)
-            right = name.find(' ', mid)
-            if left == -1:
-                split_pos = right
-            elif right == -1:
-                split_pos = left
-            else:
-                split_pos = left if (mid - left) <= (right - mid) else right
-            name = name[:split_pos] + "\n" + name[split_pos + 1:]
+        name = _wrap_chain_name(t(name, locale, partial=True))
         if len(name) >= 8:
             draw_text_with_fallback(mz_bg_temp_draw, (147, 230), name, "white", waves_font_16, "mm")
         else:
@@ -1321,7 +1333,7 @@ async def draw_char_score_img(ev: Event, uid: str, char: str, user_id: str, wave
 
     if not is_limit_query:
         info, ck, _ = await base_info_cache.load_account_context(
-            uid, user_id, ev.bot_id, force_ck=bool(waves_id)
+            uid, user_id, ev.bot_id, force_ck=bool(waves_id), peek=bool(waves_id)
         )
         if isinstance(info, str):
             # ck 也失败 → 返错误; ck 有效但 baseinfo 失败 → 降级出图
@@ -1367,7 +1379,7 @@ async def draw_char_score_img(ev: Event, uid: str, char: str, user_id: str, wave
     weight_block_h = 900 + _SPEC_H
 
     # 创建背景
-    img = await get_card_bg(1200, weight_base_y + max(1, len(weight_modals)) * weight_block_h + 80, "bg3")
+    img = await asyncio.to_thread(get_custom_waves_bg, 1200, weight_base_y + max(1, len(weight_modals)) * weight_block_h + 80, "bg3")
     # 固定位置
     await draw_fixed_img(img, avatar, account_info, role_detail, locale, uid=uid, char_name=char_name, user_pref=user_pref)
 
@@ -1884,7 +1896,7 @@ async def draw_char_optimize_img(ev: Event, uid: str, char: str, user_id: str, w
     force_resource_id = None
     if not is_limit_query:
         info, ck, _ = await base_info_cache.load_account_context(
-            uid, user_id, ev.bot_id, force_ck=bool(waves_id)
+            uid, user_id, ev.bot_id, force_ck=bool(waves_id), peek=bool(waves_id)
         )
         if isinstance(info, str):
             # ck 也失败 → 返错误; ck 有效但 baseinfo 失败 → 降级出图
@@ -2011,7 +2023,7 @@ async def draw_char_optimize_img(ev: Event, uid: str, char: str, user_id: str, w
     dd_len = _score_area_h + _RULE_GAP + rule_panel_h + 40
 
     # ── 背景 ──────────────────────────────────────────────────────────────
-    img = await get_card_bg(1200, 1250 + echo_list + ph_sum_value + jineng_len + dd_len, "bg3")
+    img = await asyncio.to_thread(get_custom_waves_bg, 1200, 1250 + echo_list + ph_sum_value + jineng_len + dd_len, "bg3")
 
     # ── 固定区域 (头像/title bar/立绘/角色名 Lv/元素/武器型 等) ──
     await draw_fixed_img(img, avatar, account_info, role_detail, locale, uid=uid, char_name=char_name, user_pref=user_pref)
@@ -2112,18 +2124,7 @@ async def draw_char_optimize_img(ev: Event, uid: str, char: str, user_id: str, w
         if _mz.unlocked:
             mz_bg_temp = await change_color(mz_bg_temp, shuxing_color)
         name = re.sub(r'[",，]+', "", _mz.name) if _mz.name else ""
-        name = t(name, locale, partial=True)
-        if locale == "en" and len(name) > 14 and " " in name:
-            mid = len(name) // 2
-            left = name.rfind(" ", 0, mid)
-            right = name.find(" ", mid)
-            if left == -1:
-                split_pos = right
-            elif right == -1:
-                split_pos = left
-            else:
-                split_pos = left if (mid - left) <= (right - mid) else right
-            name = name[:split_pos] + "\n" + name[split_pos + 1:]
+        name = _wrap_chain_name(t(name, locale, partial=True))
         if len(name) >= 8:
             draw_text_with_fallback(mz_bg_temp_draw, (147, 230), name, "white", waves_font_16, "mm")
         else:
@@ -2556,22 +2557,3 @@ async def generate_online_role_detail(char_id: str):
     char_template_data["phantomData"] = {"cost": 0, "equipPhantomList": None}
 
     return RoleDetailData.model_validate(char_template_data)
-
-
-async def get_card_bg(
-    w: int,
-    h: int,
-    bg: str = "bg",
-):
-    img: Optional[Image.Image] = None
-    if ShowConfig.get_config("CardBg").data:
-        bg_path = Path(ShowConfig.get_config("CardBgPath").data)
-        if bg_path.is_file():
-            img = Image.open(bg_path).convert("RGBA")
-            img = crop_center_img(img, w, h)
-
-    if not img:
-        img = get_waves_bg(w, h, bg)
-
-    img = await get_custom_gaussian_blur(img)
-    return img

@@ -1,9 +1,9 @@
+import sys
 import json
 import random
 import string
 import asyncio
-import inspect
-from typing import Any, Dict, List, Tuple, Union, Literal, Mapping, Optional
+from typing import Any, Dict, List, Tuple, Union, Literal, Mapping, Optional, AbstractSet
 
 import aiohttp
 from gsuid_core.logger import logger
@@ -16,7 +16,7 @@ from .captcha.base import CaptchaResult
 from ..error_reply import WAVES_CODE_999, WAVES_CODE_104
 from .captcha.errors import CaptchaError
 from ..constants import WAVES_GAME_ID
-from ..database.models import WavesUser
+from ..database.models import WavesBind, WavesUser
 from ..resource.RESOURCE_PATH import CACHE_PATH
 from ...wutheringwaves_config import WutheringWavesConfig
 from .request_util import (
@@ -184,8 +184,10 @@ class WavesApi:
         headers["b-at"] = waves_user.bat or ""
         return headers
 
-    async def get_ck_result(self, uid, user_id, bot_id) -> tuple[bool, Optional[str]]:
+    async def get_ck_result(self, uid, user_id, bot_id, peek: bool = False) -> tuple[bool, Optional[str]]:
         try:
+            if peek:
+                return False, await self.get_peek_ck(uid, user_id, bot_id)
             ck = await self.get_self_waves_ck(uid, user_id, bot_id)
             if ck:
                 return True, ck
@@ -279,17 +281,25 @@ class WavesApi:
         await WavesUser.update_last_used_time(uid, user_id, bot_id, game_id=WAVES_GAME_ID)
         return waves_user.cookie
 
-    async def get_waves_random_cookie(self, uid: str, user_id: str) -> Optional[str]:
+    async def get_peek_ck(self, target_uid: str, user_id: str, bot_id: str) -> Optional[str]:
+        """以他人视角查 target: 优先请求者当前账号 token, 否则公共池; target 名下的 token 一律不用"""
+        target_cks = await WavesUser.get_cookies_by_uid(target_uid)
+        self_uid = await WavesBind.get_uid_by_game(user_id, bot_id)
+        if self_uid and self_uid != target_uid:
+            ck = await self.get_self_waves_ck(self_uid, user_id, bot_id)
+            if ck and ck not in target_cks:
+                return ck
+        return await self.get_waves_random_cookie(target_uid, user_id, exclude_cks=target_cks)
+
+    async def get_waves_random_cookie(
+        self, uid: str, user_id: str, exclude_cks: AbstractSet[str] = frozenset()
+    ) -> Optional[str]:
         if WutheringWavesConfig.get_config("WavesOnlySelfCk").data:
             return None
 
         # 公共 ck 随机抽一个可用的; login_log 失败不计次, refresh 最多深探 5 个 (耗配额)
-        user_list = await WavesUser.get_waves_all_user()
-        random.shuffle(user_list)
         deep_probe = 0
-        for user in user_list:
-            if user.game_id != WAVES_GAME_ID:
-                continue
+        for user in await WavesUser.get_random_waves_users(50, exclude_cks):
             if self.is_net(user.uid):
                 # 国际服账号 cookie 是 launcher auto_token，作为 kurobbs JWT 用必失败
                 continue
@@ -1145,7 +1155,7 @@ class WavesApi:
             header = await get_base_header()
 
         proxy_func = get_need_proxy_func()
-        if inspect.stack()[1].function in proxy_func or "all" in proxy_func:
+        if "all" in proxy_func or sys._getframe(1).f_code.co_name in proxy_func:
             proxy_url = get_local_proxy_url()
         else:
             proxy_url = None

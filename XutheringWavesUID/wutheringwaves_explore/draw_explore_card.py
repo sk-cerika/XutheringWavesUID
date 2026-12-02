@@ -1,3 +1,5 @@
+import asyncio
+
 from gsuid_core.models import Event
 from gsuid_core.logger import logger
 from gsuid_core.data_store import get_res_path
@@ -18,7 +20,7 @@ from ..utils.render_utils import (
     get_footer_b64,
 )
 from ..utils.resource.RESOURCE_PATH import waves_templates
-from ..utils.image import pil_to_b64, get_waves_bg, get_event_avatar
+from ..utils.image import pil_to_b64, get_waves_bg_b64, get_event_avatar
 
 from .draw_explore_card_pil import split_explore_areas, draw_explore_img as draw_explore_img_pil
 
@@ -55,7 +57,7 @@ async def draw_explore_img(ev: Event, uid: str, user_id: str):
             return "探索数据为空"
 
         avatar = await get_event_avatar(ev)
-        avatar_url = pil_to_b64(avatar, quality=75)
+        avatar_url = await asyncio.to_thread(pil_to_b64, avatar, quality=75)
 
         async def icon_b64(url) -> str:
             return await get_image_b64_with_cache(url, EXPLORE_IMAGE_PATH) if url else ""
@@ -82,8 +84,7 @@ async def draw_explore_img(ev: Event, uid: str, user_id: str):
                 ],
             })
 
-        bg_img = get_waves_bg(bg="bg3", crop=False)
-        bg_url = pil_to_b64(bg_img, quality=75)
+        bg_url = get_waves_bg_b64("bg3")
 
         context = {
             "user_name": account_info.name,

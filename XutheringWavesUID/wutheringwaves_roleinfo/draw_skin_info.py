@@ -28,7 +28,7 @@ from ..utils.render_utils import (
 from ..utils.resource.RESOURCE_PATH import BAKE_PATH, waves_templates
 from ..utils.image import (
     pil_to_b64,
-    get_waves_bg,
+    get_waves_bg_b64,
     get_event_avatar,
     pic_download_from_url,
 )
@@ -131,9 +131,8 @@ async def draw_skin_img(uid: str, ck: str, ev: Event):
             b["count"] = len(b["items"])
 
         avatar = await get_event_avatar(ev)
-        avatar_url = pil_to_b64(avatar, quality=75)
-        bg_img = get_waves_bg(bg="bg", crop=False)
-        bg_url = pil_to_b64(bg_img, quality=75)
+        avatar_url = await asyncio.to_thread(pil_to_b64, avatar, quality=75)
+        bg_url = get_waves_bg_b64("bg")
 
         current_date = (
             datetime.now(timezone.utc).astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")

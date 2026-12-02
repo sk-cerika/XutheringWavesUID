@@ -25,12 +25,7 @@ def get_current_plugin() -> Optional[str]:
         frame = frame.f_back
 
         while frame:
-            frame_info = inspect.getframeinfo(frame)
-            file_path = frame_info.filename
-
-            # 记录调用栈（只记录插件相关的）
-            if "/plugins/" in file_path or "\\plugins\\" in file_path:
-                all_plugins.append(f"  -> {file_path}:{frame_info.lineno}")
+            file_path = frame.f_code.co_filename
 
             # 检查是否在 plugins 目录中
             if "/plugins/" in file_path:
@@ -53,11 +48,8 @@ def get_current_plugin() -> Optional[str]:
     finally:
         del frame
 
-    plugin_names = [p for p in all_plugins if not p.startswith("  ->")]
-    if plugin_names:
-        result = plugin_names[-1]  # 最后一个就是离 hook 调用最近的
-        logger.debug(f"[鸣潮·插件检查] 找到的插件列表: {plugin_names}, 返回: {result}")
-        return result
+    if all_plugins:
+        return all_plugins[-1]
 
     logger.debug(f"[鸣潮·插件检查] 未找到插件来源")
     return None

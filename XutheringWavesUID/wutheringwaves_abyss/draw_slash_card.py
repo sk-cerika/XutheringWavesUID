@@ -1,14 +1,13 @@
+import asyncio
 from typing import Union
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
-
-from PIL import Image
 
 from gsuid_core.logger import logger
 from gsuid_core.models import Event
 
 from .period import get_slash_period_number
-from ..utils.hint import error_reply
+from ..utils.hint import error_reply, not_shown_msg
 from ..utils.at_help import safe_sender_avatar
 from ..utils.util import hide_uid, get_hide_uid_pref
 from ..utils.waves_api import waves_api
@@ -18,7 +17,7 @@ from ..utils.api.model import (
     AccountBaseInfo,
     RoleList,
 )
-from ..wutheringwaves_config import WutheringWavesConfig, PREFIX
+from ..wutheringwaves_config import WutheringWavesConfig
 from ..utils.render_utils import (
     PLAYWRIGHT_AVAILABLE,
     render_html,
@@ -29,7 +28,7 @@ from ..utils.resource.RESOURCE_PATH import waves_templates, SLASH_PATH, PLAYER_P
 from ..utils.image import (
     pil_to_b64,
     img_to_b64,
-    get_waves_bg,
+    get_waves_bg_b64,
     get_event_avatar,
     get_square_avatar_path,
     get_skill_branch_emblem_b64,
@@ -51,13 +50,13 @@ from .draw_slash_card_pil import (
 TEXT_PATH = Path(__file__).parent / "texture2d"
 
 
-async def draw_slash_img(ev: Event, uid: str, user_id: str) -> Union[bytes, str]:
+async def draw_slash_img(ev: Event, uid: str, user_id: str, peek: bool = False) -> Union[bytes, str]:
     use_html_render = WutheringWavesConfig.get_config("UseHtmlRender").data
     if not PLAYWRIGHT_AVAILABLE or not use_html_render:
-        return await draw_slash_img_pil(ev, uid, user_id)
+        return await draw_slash_img_pil(ev, uid, user_id, peek=peek)
 
     try:
-        is_self_ck, ck = await waves_api.get_ck_result(uid, user_id, ev.bot_id)
+        is_self_ck, ck = await waves_api.get_ck_result(uid, user_id, ev.bot_id, peek=peek)
         if not ck:
             return error_reply(WAVES_CODE_102)
         user_pref = await get_hide_uid_pref(uid, user_id, ev.bot_id)
@@ -79,7 +78,7 @@ async def draw_slash_img(ev: Event, uid: str, user_id: str) -> Union[bytes, str]
                     challengeIds = [int(layer)]
 
         # 冥海数据
-        slash_detail: Union[SlashDetail, str] = await get_slash_data(uid, ck, is_self_ck)
+        slash_detail: Union[SlashDetail, str] = await get_slash_data(uid, ck, is_self_ck, peek)
         if isinstance(slash_detail, str):
             return slash_detail
 
@@ -110,12 +109,12 @@ async def draw_slash_img(ev: Event, uid: str, user_id: str) -> Union[bytes, str]
         if not account_info_res.success:
             return account_info_res.throw_msg()
         if not account_info_res.data:
-            return f"用户未展示数据, 请尝试【{PREFIX}登录】"
+            return not_shown_msg(uid, peek)
         account_info = AccountBaseInfo.model_validate(account_info_res.data)
 
         # 准备渲染数据
         avatar = await get_event_avatar(ev)
-        avatar_url = pil_to_b64(avatar, quality=75)
+        avatar_url = await asyncio.to_thread(pil_to_b64, avatar, quality=75)
 
         # 根据面板数据获取详细信息
         role_detail_info_map = await get_all_roleid_detail_info(uid) or {}
@@ -135,8 +134,7 @@ async def draw_slash_img(ev: Event, uid: str, user_id: str) -> Union[bytes, str]
         challenges_data = []
         for difficulty in reversed(slash_detail.difficultyList):
             # 加载难度背景
-            difficulty_bg = Image.open(TEXT_PATH / f"difficulty_{difficulty.difficulty}.png")
-            difficulty_bg_url = pil_to_b64(difficulty_bg, quality=75)
+            difficulty_bg_url = img_to_b64(TEXT_PATH / f"difficulty_{difficulty.difficulty}.png", quality=75, bake=True)
 
             for challenge in difficulty.challengeList:
                 if challenge.challengeId not in query_challenge_ids:
@@ -148,8 +146,7 @@ async def draw_slash_img(ev: Event, uid: str, user_id: str) -> Union[bytes, str]
                 # 加载分数背景
                 rank = challenge.get_rank()
                 if rank:
-                    score_bg = Image.open(TEXT_PATH / f"score_{rank}.png")
-                    score_bg_url = pil_to_b64(score_bg, quality=75)
+                    score_bg_url = img_to_b64(TEXT_PATH / f"score_{rank}.png", quality=75, bake=True)
                 else:
                     score_bg_url = ""
 
@@ -228,14 +225,11 @@ async def draw_slash_img(ev: Event, uid: str, user_id: str) -> Union[bytes, str]
                     "half_list": half_list,
                 })
 
-        bg_img = get_waves_bg(bg = "bg9", crop=False)
-        bg_url = pil_to_b64(bg_img, quality=75)
+        bg_url = get_waves_bg_b64("bg9")
 
-        title_bar = Image.open(TEXT_PATH / "title_bar.png")
-        title_bar_url = pil_to_b64(title_bar, quality=75)
+        title_bar_url = img_to_b64(TEXT_PATH / "title_bar.png", quality=75, bake=True)
 
-        role_hang_bg = Image.open(TEXT_PATH / "role_hang_bg.png")
-        role_hang_bg_url = pil_to_b64(role_hang_bg, quality=75)
+        role_hang_bg_url = img_to_b64(TEXT_PATH / "role_hang_bg.png", quality=75, bake=True)
 
         current_date = datetime.now(timezone.utc).astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
 
@@ -262,14 +256,15 @@ async def draw_slash_img(ev: Event, uid: str, user_id: str) -> Union[bytes, str]
         logger.debug("[鸣潮·冥海渲染] 准备 HTML 渲染")
         img_bytes = await render_html(waves_templates, "abyss/slash_card.html", context)
         if img_bytes:
-            await save_slash_record(uid, slash_detail)
+            if not peek:
+                await save_slash_record(uid, slash_detail)
             await upload_slash_record(is_self_ck, uid, slash_detail, sender_avatar, user_id, ev.bot_id)
             return img_bytes
         else:
             logger.warning("[鸣潮·冥海渲染] Playwright 返回空, 回退到 PIL")
-            return await draw_slash_img_pil(ev, uid, user_id)
+            return await draw_slash_img_pil(ev, uid, user_id, peek=peek)
 
     except Exception as e:
         logger.exception(f"[鸣潮·冥海渲染] HTML 失败: {e}")
-        return await draw_slash_img_pil(ev, uid, user_id)
+        return await draw_slash_img_pil(ev, uid, user_id, peek=peek)
 

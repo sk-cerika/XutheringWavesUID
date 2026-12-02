@@ -1,14 +1,13 @@
 import time
+import asyncio
 from typing import Union
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
-from PIL import Image
-
 from gsuid_core.logger import logger
 from gsuid_core.models import Event
 
-from ..utils.hint import error_reply
+from ..utils.hint import error_reply, not_shown_msg
 from ..utils.at_help import safe_sender_avatar
 from ..utils.util import hide_uid, get_hide_uid_pref
 from ..utils.waves_api import waves_api
@@ -21,7 +20,7 @@ from ..utils.player_store import write_player_json
 from ..utils.queues.const import QUEUE_MATRIX_RECORD
 from ..utils.queues.queues import push_item
 from ..utils.resource.RESOURCE_PATH import PLAYER_PATH, MATRIX_PATH, waves_templates
-from ..utils.image import pil_to_b64, get_waves_bg, get_event_avatar, CHAIN_COLOR, get_skill_branch_emblem_b64
+from ..utils.image import pil_to_b64, img_to_b64, get_waves_bg_b64, get_event_avatar, CHAIN_COLOR, get_skill_branch_emblem_b64
 from ._colors import get_matrix_score_class
 from .period import get_matrix_period_number
 from .draw_matrix_card_pil import (
@@ -57,7 +56,7 @@ async def _get_account_info(uid: str, ck: str) -> Union[AccountBaseInfo, str]:
     return AccountBaseInfo.model_validate(account_info_res.data)
 
 
-async def get_matrix_data(uid: str, ck: str, is_self_ck: bool) -> Union[MatrixDetail, str]:
+async def get_matrix_data(uid: str, ck: str, is_self_ck: bool, peek: bool = False) -> Union[MatrixDetail, str]:
     if is_self_ck:
         matrix_data = await waves_api.get_matrix_detail(uid, ck)
     else:
@@ -70,7 +69,7 @@ async def get_matrix_data(uid: str, ck: str, is_self_ck: bool) -> Union[MatrixDe
     if not matrix_data or (isinstance(matrix_data, dict) and not matrix_data.get("isUnlock", False)):
         if not is_self_ck:
             if matrix_data is None and await waves_api.is_hidden_to_guest(uid, ck):
-                return f"用户未展示挑战数据, 请尝试【{PREFIX}登录】"
+                return not_shown_msg(uid, peek, "挑战数据")
             return MATRIX_ERROR_NO_UNLOCK
         return MATRIX_ERROR_NO_DATA
     else:
@@ -203,11 +202,7 @@ def _get_rank_detail_b64(rank: int) -> str:
 
 def _get_texture_b64(name: str) -> str:
     """获取 texture2d 目录下图片的 base64"""
-    path = TEXT_PATH / name
-    if path.exists():
-        img = Image.open(path)
-        return pil_to_b64(img, quality=75)
-    return ""
+    return img_to_b64(TEXT_PATH / name, quality=75, bake=True)
 
 
 def _resolve_mode_id(ev) -> int:
@@ -220,13 +215,13 @@ def _resolve_mode_id(ev) -> int:
     return 1
 
 
-async def draw_matrix_img(ev: Event, uid: str, user_id: str) -> Union[bytes, str]:
-    is_self_ck, ck = await waves_api.get_ck_result(uid, user_id, ev.bot_id)
+async def draw_matrix_img(ev: Event, uid: str, user_id: str, peek: bool = False) -> Union[bytes, str]:
+    is_self_ck, ck = await waves_api.get_ck_result(uid, user_id, ev.bot_id, peek=peek)
     if not ck:
         return error_reply(WAVES_CODE_102)
 
     # 矩阵数据
-    matrix_detail: Union[MatrixDetail, str] = await get_matrix_data(uid, ck, is_self_ck)
+    matrix_detail: Union[MatrixDetail, str] = await get_matrix_data(uid, ck, is_self_ck, peek)
     if isinstance(matrix_detail, str):
         return matrix_detail
 
@@ -261,7 +256,7 @@ async def draw_matrix_img(ev: Event, uid: str, user_id: str) -> Union[bytes, str
         # 未登录: 展示所有模式，不区分稳态/奇点
         result = await _draw_matrix_index_html(ev, uid, user_id, ck, matrix_detail)
 
-    if isinstance(result, bytes):
+    if isinstance(result, bytes) and not peek:
         await save_matrix_record(uid, matrix_detail, char_ids_map)
         await upload_matrix_record(is_self_ck, uid, matrix_detail, char_ids_map, sender_avatar, user_id, ev.bot_id)
     return result
@@ -276,10 +271,9 @@ async def _get_common_context(ev: Event, uid: str, user_id: str, ck: str) -> Uni
     user_pref = await get_hide_uid_pref(uid, user_id, ev.bot_id)
 
     avatar = await get_event_avatar(ev)
-    avatar_url = pil_to_b64(avatar, quality=75)
+    avatar_url = await asyncio.to_thread(pil_to_b64, avatar, quality=75)
 
-    bg_img = get_waves_bg(bg="bg9", crop=False)
-    bg_url = pil_to_b64(bg_img, quality=75)
+    bg_url = get_waves_bg_b64("bg9")
 
     current_date = datetime.now(timezone.utc).astimezone(
         timezone(timedelta(hours=8))

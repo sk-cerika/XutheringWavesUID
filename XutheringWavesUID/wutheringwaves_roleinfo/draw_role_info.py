@@ -1,3 +1,4 @@
+import asyncio
 from typing import Optional
 from datetime import datetime, timezone, timedelta
 
@@ -30,7 +31,7 @@ from ..utils.resource.RESOURCE_PATH import waves_templates
 from ..utils.image import (
     pil_to_b64,
     img_to_b64,
-    get_waves_bg,
+    get_waves_bg_b64,
     get_event_avatar,
     get_square_avatar,
     get_square_avatar_path,
@@ -178,11 +179,10 @@ async def draw_role_img(uid: str, ck: str, ev: Event):
 
         # 准备头像
         avatar = await get_event_avatar(ev)
-        avatar_url = pil_to_b64(avatar, quality=75)
+        avatar_url = await asyncio.to_thread(pil_to_b64, avatar, quality=75)
 
         # 准备背景
-        bg_img = get_waves_bg(bg="bg", crop=False)
-        bg_url = pil_to_b64(bg_img, quality=75)
+        bg_url = get_waves_bg_b64("bg")
 
         # 将 CHAIN_COLOR 转换为 RGB 字符串格式
         chain_colors = {i: f"rgba({r}, {g}, {b}, 0.8)" for i, (r, g, b) in CHAIN_COLOR.items()}

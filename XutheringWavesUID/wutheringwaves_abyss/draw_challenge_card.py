@@ -1,3 +1,4 @@
+import asyncio
 from typing import Union
 from datetime import datetime, timezone, timedelta
 
@@ -22,7 +23,7 @@ from ..utils.resource.RESOURCE_PATH import waves_templates, CHALLENGE_PATH
 from ..utils.image import (
     pil_to_b64,
     img_to_b64,
-    get_waves_bg,
+    get_waves_bg_b64,
     get_event_avatar,
     get_square_avatar_path,
     CHAIN_COLOR,
@@ -68,7 +69,7 @@ async def draw_challenge_img(ev: Event, uid: str, user_id: str) -> Union[bytes, 
 
         # 准备渲染数据
         avatar = await get_event_avatar(ev)
-        avatar_url = pil_to_b64(avatar, quality=75)
+        avatar_url = await asyncio.to_thread(pil_to_b64, avatar, quality=75)
 
         # 获取角色详细信息（用于获取共鸣链）
         role_detail_info_map = await get_all_roleid_detail_info(uid)
@@ -139,8 +140,7 @@ async def draw_challenge_img(ev: Event, uid: str, user_id: str) -> Union[bytes, 
                 "roles": roles_data,
             })
 
-        bg_img = get_waves_bg(bg = "bg8", crop=False)
-        bg_url = pil_to_b64(bg_img, quality=75)
+        bg_url = get_waves_bg_b64("bg8")
 
         # 当前日期
         current_date = datetime.now(timezone.utc).astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")

@@ -496,7 +496,7 @@ async def get_role_pile(resource_id: Union[int, str], custom: bool = False) -> t
         return False, Image.open(path).convert("RGBA")
     return False, Image.open(ROLE_PILE_PATH / "role_pile_1503.png").convert("RGBA")
 
-async def get_role_pile_with_path(
+def get_role_pile_with_path(
     resource_id: Union[int, str],
     custom: bool = False,
 ) -> tuple[bool, Image.Image, Optional[Path]]:
@@ -729,6 +729,10 @@ async def get_weapon_type(name: str = "") -> Image.Image:  # 出新武器改这�
 def get_waves_bg(w: int = 0, h: int = 0, bg: str = "bg", crop: bool = True) -> Image.Image:
     img = Image.open(TEXT_PATH / f"{bg}.jpg").convert("RGBA")
     return crop_center_img(img, w, h) if crop else img
+
+
+def get_waves_bg_b64(bg: str = "bg", quality: int = 75) -> str:
+    return img_to_b64(TEXT_PATH / f"{bg}.jpg", quality=quality, bake=True)
 
 
 def get_custom_waves_bg(  # 不是所有地方都适合替换为custom，函数分开
@@ -1036,10 +1040,6 @@ async def pic_download_from_url(
             logger.warning(f"[鸣潮·图像] 转换webp失败: {e}")
 
     return img
-
-
-async def get_custom_gaussian_blur(img: Image.Image) -> Image.Image:
-    return _get_custom_gaussian_blur(img)
 
 
 def _get_custom_gaussian_blur(img: Image.Image) -> Image.Image:
